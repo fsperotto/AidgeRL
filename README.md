@@ -147,8 +147,9 @@ environments need not inherit from it or expose their hidden state.
 
 See [requirements](docs/requirements.md). Current support includes single-agent
 and simultaneous heterogeneous multi-agent interaction, callbacks, statistical
-evaluation, and thin model/simulator adapters. Native learning algorithms,
-vector/autoreset and turn-based adapters, and Aidge graph export remain future work.
+evaluation, thin model/simulator adapters, and native continuous-action PPO.
+Native SAC, vector/autoreset and turn-based adapters, and an Aidge graph export
+workflow remain future work.
 SB3 adapters are tested with public-API fixtures; real-backend integration needs
 validation in an environment with SB3 installed.
 
@@ -169,6 +170,53 @@ backend code; it does not validate every transitive dependency. Native classes
 passed directly to Agent are not an enumerable package catalog. Custom adapters
 can declare methods/module metadata through
 `register_package(name, factory, methods=(...), module="import_name")`.
+
+### Native Aidge PPO
+
+Install the optional CPU training dependencies with `python -m pip install '.[ppo]'`.
+The base AidgeRL package still works without Aidge, NumPy, Gymnasium, or Torch.
+The native learner uses one Gymnasium-style environment with flat floating-point
+`Box` observations and actions. Use the same `Agent` and `Trainer` API as for the
+other methods.
+
+```python
+import gymnasium as gym
+
+from aidge_rl import Agent, Trainer
+from aidge_rl.algorithms.ppo import PPO, PPOConfig
+
+env = gym.make("Pendulum-v1")
+try:
+    agent = Agent(
+        PPO, observation_space=env.observation_space, action_space=env.action_space,
+        config=PPOConfig(rollout_steps=256, minibatch_size=64), seed=7,
+    )
+    result = Trainer(agent, env).train(4096, seed=7)
+    print(result, agent.last_metrics)
+finally:
+    env.close()
+```
+
+The learner stores the sampled Gaussian action and its log-probability for PPO,
+then clips the action it sends to the environment. It uses a trainable
+`log_std` Producer. GAE bootstraps at time limits and rollout boundaries and
+stops across episode resets. Set `gae_lambda=1` for bootstrapped discounted
+returns. Minibatches are shuffled each epoch. Advantage normalization,
+KL early stopping, entropy regularization, and optional value clipping are
+configured through `PPOConfig`.
+
+The Python bridge attaches the scalar PPO loss and its local derivatives.
+Aidge's scheduler propagates gradients through the native actor and critic
+and `aidge-learning` applies Adam. The separate `agent.inference_graph` exposes
+the actor mean and critic value with current weights. Clone the view before
+altering it for export. For deterministic action selection use
+`agent.act(observation, deterministic=True)`.
+
+`Trainer` counts exact environment steps. A partial rollout is buffered until
+a later training call completes it. The environment is caller-owned.
+`last_metrics` reports the latest completed rollout's minibatch diagnostics,
+optimizer-step count, KL early-stop status, and explained variance. The
+original scripts under `clean_aidgerl/` remain comparison examples.
 
 ### CleanRL compatibility
 

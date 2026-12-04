@@ -291,7 +291,7 @@ RandomAgent, a state-observation mixin, a single/parallel multi-agent Runner,
 Transition records, Experiment, an existing-simulator callable adapter, and
 SB3 public prediction/native-training adapters. Use update callbacks for native
 learning schedules; the Runner never silently calls a backend training loop.
-The symmetric agent facade, native PPO/SAC, buffers, vector autoreset adapters,
+At this initial stage, the symmetric agent facade, native PPO/SAC, buffers, vector autoreset adapters,
 turn-based scheduling, and Aidge graph export are not yet implemented.
 
 Parallel environments must expose env.agents, act simultaneously, and retain
@@ -434,3 +434,21 @@ the host Torch RNG.
   Document limited scope and optional real-backend verification separately.
 - Real CartPole/Pendulum tests verify training, full episodes, no parameter
   changes during evaluation, optimizer/model continuation and checkpoint saves.
+
+
+## 24. Native Aidge PPO
+
+- Construct the native method with `Agent(PPO, ...)` and use the existing
+  single-stream `Trainer` and `Runner` lifecycle. Keep Aidge, Gymnasium, and
+  NumPy dependencies in the optional PPO extra. Torch is a numerical test
+  reference.
+- Store behavior log-probabilities and values for a fixed rollout. Keep
+  termination separate from truncation, and bootstrap from the transition's
+  actual next observation whenever the environment has not terminated.
+- Use shuffled minibatches and independently testable NumPy objective
+  functions. The Python bridge connects the scalar loss to Aidge backward and
+  the Aidge learning optimizer. Run inference through a separate graph with
+  synchronized weights and independent port buffers.
+- Verify a fixed update against Torch and exercise repeated training calls
+  with a real continuous-control environment. Discrete and vectorized PPO and
+  native SAC remain future work.

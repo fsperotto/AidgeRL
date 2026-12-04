@@ -11,6 +11,14 @@ readme = "README.md"
 
 [project.optional-dependencies]
 gymnasium = ["gymnasium>=1,<2"]
+ppo = [
+    "numpy>=1.24",
+    "gymnasium>=1,<2",
+    "aidge-core==0.11.1",
+    "aidge-backend-cpu==0.11.1",
+    "aidge-learning==0.11.1",
+    "aidge-backend-python-bridge @ git+https://github.com/fsperotto/aidge-backend-python-bridge.git@5395189ffa444902158d8d89384df89442d870b1",
+]
 pufferlib = ["pufferlib==3.0.0"]
 skrl = ["skrl[torch]==2.1.1"]
 rllib = ["ray[rllib]==2.49.2", "torch>=2.2,<3"]
