@@ -1,0 +1,31 @@
+[project]
+name = "aidge-rl"
+version = "0.1.0"
+requires-python = ">=3.10"
+
+dependencies = [
+    "torch",
+	"gymnasium[box2d]",
+    "stable-baselines3[extra]",
+	"aidge_backend_cpu",
+	"aidge_core",
+	"aidge_learning",
+	"aidge_onnx",
+	"seaborn",
+    "matplotlib",
+	"tyro",
+    "pandas",
+    "scipy",
+	"numpy"
+]
+
+[tool.uv]
+package = false
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
