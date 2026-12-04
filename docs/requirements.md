@@ -47,7 +47,7 @@ The actual reset signature uses keyword-only seed/options. Construction configur
 
 Environments expose observation_space and action_space. Discrete, continuous, and structured spaces must be supported without assuming finite cardinality, integer indexing, or exhaustive enumeration.
 
-Preserve terminated and truncated separately through collection and learning. An episode boundary must be visible to the learner before experience is processed. A runner stopping collection does not automatically imply that the underlying task terminated.
+Preserve terminated and truncated separately through collection and learning. Every transition delivered to the learner must include the final termination and truncation flags for that transition. A runner stopping collection does not automatically imply that the underlying task terminated.
 
 Initial-state control and other episode-specific configuration should use reset options where compatible. Preserve render()/close() compatibility; external visualization remains optional.
 
@@ -254,3 +254,183 @@ Source reviewed: [fsperotto/PyRL, commit 6f37774](https://github.com/fsperotto/P
 
 Preserve the design ideas in agent.py, env.py, system.py, sim.py, renderer.py, and external-model wrappers. Do not port their discrete-space, budget, reset-training, or backend-private assumptions into the generic core.
 
+
+## 17. Experiment: repeated evaluation across methods and environments
+
+Experiment orchestrates statistical evaluation separately from Runner interaction.
+It accepts named agent factories and environment factories and evaluates their
+Cartesian product: different agents on the same environment, the same method on
+different environments, or both. Each pair is repeated independently.
+
+- Construct a fresh environment and a fresh or freshly loaded agent for every
+  method/environment/repetition combination. Factories must not return shared
+  mutable objects. Agent factories receive the evaluation environment and seed.
+- Evaluate several episodes per repetition without resetting learned parameters.
+  Evaluation must not collect training experience or update models implicitly.
+- Agent factories may train beforehand on separate training environments, or load
+  checkpoints. Report whether variation measures training seeds, evaluation seeds,
+  or both; repeating one checkpoint does not measure training variability.
+- Use reproducible, matched environment episode seeds between methods. This does
+  not guarantee identical stochastic trajectories when methods consume randomness
+  differently. Agent factories are responsible for backend/model seeding.
+- Keep raw results labeled with method, environment, repetition, seed, episode,
+  return, length, and termination/truncation flags.
+- Summarize returns within each repetition, then report the mean and sample
+  standard deviation across independent repetition means. A single repetition
+  has undefined sample standard deviation (None), not zero. More advanced
+  confidence intervals and hypothesis tests are optional future analysis.
+- Release evaluation environments on success and exceptions. Factory-created
+  training resources remain the factory's responsibility.
+- Experiment evaluates single-agent tasks in evaluate or train_evaluate mode. Multi-agent team evaluation,
+  persistence/export, parallel experiments, and advanced statistics are extensions.
+
+## 18. Initial implementation boundary
+
+The initial release supplies a uniform Agent facade and Trainer, dependency-free protocols, ConstantAgent and
+RandomAgent, a state-observation mixin, a single/parallel multi-agent Runner,
+Transition records, Experiment, an existing-simulator callable adapter, and
+SB3 public prediction/native-training adapters. Use update callbacks for native
+learning schedules; the Runner never silently calls a backend training loop.
+The symmetric agent facade, native PPO/SAC, buffers, vector autoreset adapters,
+turn-based scheduling, and Aidge graph export are not yet implemented.
+
+Parallel environments must expose env.agents, act simultaneously, and retain
+final observations/rewards/flags for each agent that acted, including departing
+agents. Empty env.agents ends the shared episode. New agents require registered
+policies and their initial observation in the preceding environment result.
+Hooks receive (event, runner, payload); transition payloads retain joint records.
+Agent reset/act/observe use explicit stream_id; reset also accepts an optional
+seed. Borrowed observations must remain valid until consumed; copy_value can
+provide defensive snapshots for simulators that reuse buffers.
+
+## 19. Uniform Agent construction and Trainer (implemented API)
+
+These decisions supersede earlier proposals exposing backend-specific trainers.
+
+- Agent(package="sb3", method="PPO", observation_space=..., action_space=...,
+  **options) resolves a supported method string through an explicit package
+  registry. Package names are case-insensitive; method names are backend names.
+- Agent(package="sb3", method=PPO, **options) accepts a backend class. External
+  classes require an explicit package; never infer adaptation from class names.
+- Agent(method=NativeClass, **options) constructs a native policy. Supplied spaces
+  are forwarded to that class only when provided.
+- Agent(implementation=existing) wraps an existing native object;
+  package="sb3" selects adaptation of an existing SB3 model. Do not combine
+  existing implementations with constructor options or a method.
+- register_package(name, factory) allows lazy integration without backend imports
+  in the core. Factories receive method, spaces, and backend options.
+- SB3 construction is deferred until an environment is passed to Trainer.
+  Validate declared spaces against that environment. Expose the wrapped model.
+- Trainer(agent, env).train(total_steps=...) is the backend-agnostic training API.
+  It uses the agent's train capability, or a Runner-based native loop using
+  observe and learn/an explicit update callback. Unsupported training fails
+  explicitly. No backend type checks belong in Trainer.
+- Delegated training returns TrainingResult(requested_steps, actual_steps).
+  Native training counts executed interactions; SB3 measures the change in
+  num_timesteps and may overshoot the budget to finish rollouts. Repeated calls
+  continue training without reconstructing weights or resetting step counters.
+- Episode reset never clears learned parameters. The same trained Agent must
+  work with Runner on a separate evaluation environment.
+- Trainer does not close caller-owned environments. Backend training options
+  are forwarded only on the delegated path. Runner-specific schedules/horizons
+  cannot silently change delegated execution.
+- Experiment defaults to mode="evaluate". mode="train_evaluate" requires positive
+  training_steps, creates separate train/evaluation envs per repetition, trains
+  through Trainer, evaluates through Runner, and closes both environments.
+  Store measured training_results separately from evaluation episode results.
+- Factories seed agent/model initialization. Experiment supplies matched seeds
+  to evaluation episodes and seeds the separate training environment before use.
+- SB3Trainer remains only as a legacy compatibility API; new examples and user
+  workflows must use Agent and Trainer.
+
+## 20. Supported backend and method discovery
+
+- Expose list_packages(installed_only=False) and
+  list_methods(package=None, installed_only=False) at package top level.
+- Return sorted fresh lists of supported package names and declared method names;
+  omitting package returns a package-to-method mapping. Package matching is
+  case-insensitive; unknown/unsupported packages raise ValueError.
+- Distinguish supported integrations from installed backends. The optional
+  installed filter checks module discoverability, without importing frameworks
+  or promising complete runtime/dependency compatibility.
+- Extend register_package with optional methods and module metadata; preserve
+  existing two-argument registration. Class-based methods are not enumerable.
+- Keep SB3 method discovery and method-name resolution on one authoritative list.
+- CleanRL was investigated: its PyPI distribution does not make it an importable
+  modular RL framework like SB3. Its documentation explicitly discourages imports.
+  Do not register a nominal CleanRL adapter or copy training scripts into the core.
+  An explicit future script/checkpoint bridge requires its own design and tests.
+
+
+## 21. Optional RLlib integration
+
+- Register package rllib with PPO only and include it in discovery without imports.
+- Dependencies must be an opt-in rllib extra (target Ray 2.49.2 plus Torch).
+- Use the common Agent/Trainer/Runner interfaces, lazy PPOConfig construction,
+  the new RLModule inference API, and backend-owned training iterations.
+- First scope is local single-agent feed-forward PPO, flat Box observations,
+  and Box/Discrete actions. Reject unsupported methods and spaces explicitly.
+- Preserve native distribution sampling and action normalization/clipping.
+- Report actual additional sampled environment steps, including rollout overshoot;
+  fail if metrics do not advance. Continue with the original training environment.
+- Caller owns training/evaluation environments. The borrowing wrapper must not
+  close them. Agent.close stops its algorithm without shutting down shared Ray.
+  Experiment must close its owned agents as well as environments on failure/success.
+- Save checkpoints through the algorithm public API; restoration is future scope.
+- Include dependency-free contract tests and opt-in real CartPole/Pendulum smoke
+  tests. Clearly distinguish target version from verified backend execution.
+- Distributed environment factories, recurrent policies, existing-model wrapping,
+  and multi-agent training/policy views require separate follow-up work.
+
+## 22. Historical Python PufferLib integration
+
+- Pin the PyPI distribution pufferlib==3.0.0 as an optional pufferlib extra.
+  The moving 3.0 branch and native 5.0 are distinct APIs and are not supported.
+- Register PPO in method discovery and construct through the common Agent API.
+  No optional framework import occurs until backend training is requested.
+- Delegate rollout collection and updates to upstream PuffeRL; never copy PPO.
+- Initial boundary: single borrowed Gymnasium env, serial vectorizer, CPU default
+  feed-forward policy, flat Box observations and Discrete actions. Reject other
+  spaces/execution modes explicitly. Backend-specific training options live in
+  training={...}; resource paths, step budget and seed remain adapter-owned.
+- Count actual simulator step() calls, excluding upstream initial/reset sample
+  accounting. Continue with the same environment and same policy/optimizer.
+- Adapt trained logits to deterministic/stochastic Runner action selection.
+- Preserve and document upstream PPO-variant semantics, reward clipping and
+  termination/truncation behavior; do not imply equivalence to SB3 PPO.
+- Restore the host SIGINT handler and import warning filters. Main-thread import
+  is required; other upstream side effects must be documented.
+- Temporary automatic checkpoints belong to the adapter; explicit weight saves
+  belong to the caller. Close backend threads and vectors without closing the
+  borrowed environment. Provide dependency-free and optional real smoke tests.
+- GPU, recurrence, continuous actions, multiple envs, and checkpoint restoration
+  require follow-up support. Installation can require native build tooling.
+
+Validation completed against the actual PyPI 3.0.0 distribution, including
+Gymnasium 0.29.1/PettingZoo 1.24.1: CartPole training, a complete Runner episode,
+continuation and cleanup passed. This historical extra conflicts with newer
+Gymnasium/RLlib extras and must use its own environment. Adapter-owned Torch RNG
+state makes training sampling reproducible across repetitions without reseeding
+the host Torch RNG.
+
+## 23. Optional skrl integration
+
+- Pin skrl[torch]==2.1.1 in an optional skrl extra; register PPO in discovery.
+- Keep dependency imports lazy and use the standard Agent/Trainer/Runner APIs.
+- Build native skrl categorical/Gaussian policy and deterministic value models,
+  RandomMemory and one persistent StepTrainer. Delegate optimization to PPO.
+- Initial scope: single Gymnasium environment, CPU feed-forward policy, flat Box
+  observations and Discrete/flat Box actions. Other algorithms/backends and model
+  adaptations must not be advertised until supported and tested.
+- Complete whole rollout boundaries; report actual step calls and overshoot.
+  Continue with the same env, model, optimizer, memory, trainer and Torch RNG
+  state. Training RNG must not reseed the host RNG.
+- Preserve termination/truncation flags via the native wrapper and avoid
+  implicit training during evaluation. Deterministic action selection uses
+  discrete argmax or continuous means; clip continuous actions to env bounds.
+- Never register exit-time environment shutdown or close caller-owned envs.
+  Disable automatic logs/checkpoints; expose explicit backend checkpoint saving.
+- Configure PPO through native training fields and default MLP hidden_sizes.
+  Document limited scope and optional real-backend verification separately.
+- Real CartPole/Pendulum tests verify training, full episodes, no parameter
+  changes during evaluation, optimizer/model continuation and checkpoint saves.
