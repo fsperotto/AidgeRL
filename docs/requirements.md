@@ -450,5 +450,14 @@ the host Torch RNG.
   the Aidge learning optimizer. Run inference through a separate graph with
   synchronized weights and independent port buffers.
 - Verify a fixed update against Torch and exercise repeated training calls
-  with a real continuous-control environment. Discrete and vectorized PPO and
-  native SAC remain future work.
+  with a real continuous-control environment. Discrete and vectorized PPO remain future work.
+
+## 25. Native Aidge SAC
+
+- Use the native single-stream Agent and Trainer for flat floating-point Box
+  observations and bounded actions. Use separate training and batch-one policy
+  graphs. Aidge performs dense forward, backward and Adam updates.
+- Preserve replay across resets, bootstrap at time limits, synchronize targets
+  at initialization and apply Polyak updates after optimization.
+- Use a state-dependent squashed Gaussian policy and fixed entropy temperature.
+  Automatic temperature tuning and vectorized SAC are outside this implementation.

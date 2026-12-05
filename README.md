@@ -147,8 +147,8 @@ environments need not inherit from it or expose their hidden state.
 
 See [requirements](docs/requirements.md). Current support includes single-agent
 and simultaneous heterogeneous multi-agent interaction, callbacks, statistical
-evaluation, thin model/simulator adapters, and native continuous-action PPO.
-Native SAC, vector/autoreset and turn-based adapters, and an Aidge graph export
+evaluation, thin model/simulator adapters, and native continuous-action PPO and SAC.
+Vector/autoreset and turn-based adapters, and an Aidge graph export
 workflow remain future work.
 SB3 adapters are tested with public-API fixtures; real-backend integration needs
 validation in an environment with SB3 installed.
@@ -235,6 +235,28 @@ It clears the rollout and optimizer state, restores the configured
 `initial_log_std`, and updates the inference weights. Ordinary episode resets
 keep learned parameters and optimizer state.
 
+### Native Soft Actor-Critic
+
+```python
+import gymnasium as gym
+from aidge_rl import Agent, Trainer
+from aidge_rl.algorithms.sac import SAC, SACConfig
+
+with gym.make("LunarLanderContinuous-v3", max_episode_steps=500) as env:
+    agent = Agent(SAC, observation_space=env.observation_space,
+                  action_space=env.action_space, config=SACConfig(), seed=7)
+    Trainer(agent, env).train(10_000, seed=7)
+    obs, _ = env.reset(seed=100)
+    action = agent.act(obs, deterministic=True)
+```
+
+Install the existing `ppo` extra for the Aidge CPU training dependencies.
+Native SAC uses a single flat continuous Box environment, twin Q networks,
+a bounded state-dependent Gaussian policy, a fixed entropy coefficient and
+Polyak-averaged targets. Replay persists across episode resets. Time-limit
+transitions bootstrap from their final observation. The historical SAC
+prototype under `clean_aidgerl` remains as a reference.
+
 ### CleanRL compatibility
 
 CleanRL has a [PyPI distribution](https://pypi.org/project/cleanrl/), but its
@@ -245,7 +267,6 @@ existing environment and returning a reusable trained algorithm object.
 AidgeRL therefore does not advertise or register a CleanRL package adapter.
 A future integration would need an explicitly scoped script/checkpoint bridge
 or adapted algorithm implementation, rather than a thin SB3-style wrapper.
-
 
 ## Optional Ray RLlib PPO
 

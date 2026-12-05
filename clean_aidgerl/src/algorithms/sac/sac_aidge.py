@@ -2,7 +2,8 @@
 sac_aidge.py
 -----------
 
-Aidge SAC module, contains the whole training loop for SAC.
+Historical SAC prototype. For the maintained CPU learner, use
+aidge_rl.algorithms.sac.SAC with Agent and Trainer.
 Public entry point:
       main() Triggers the training of the model
 
