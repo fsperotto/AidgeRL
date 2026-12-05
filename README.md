@@ -221,6 +221,20 @@ a later training call completes it. The environment is caller-owned.
 optimizer-step count, KL early-stop status, and explained variance. The
 original scripts under `clean_aidgerl/` remain comparison examples.
 
+Native PPO initializes dense weights with the SB3 and CleanRL orthogonal gain
+scheme. Hidden layers use `sqrt(2)`, the actor output uses `0.01`, the critic
+output uses `1.0`, and biases start at zero. AidgeRL samples the matrices with
+NumPy, so a shared seed does not give the same initial matrix as Torch.
+
+Call `agent.reset_weights(seed=7)` to reinitialize an existing native PPO
+agent. To restore the previous initializer, use
+`agent.reset_weights("xavier_uniform", seed=7)`. Xavier normal is also
+available. Override the gains with `hidden_gain`, `actor_gain`, and
+`critic_gain`, or set a constant `bias`. This is a fresh start for learning.
+It clears the rollout and optimizer state, restores the configured
+`initial_log_std`, and updates the inference weights. Ordinary episode resets
+keep learned parameters and optimizer state.
+
 ### CleanRL compatibility
 
 CleanRL has a [PyPI distribution](https://pypi.org/project/cleanrl/), but its

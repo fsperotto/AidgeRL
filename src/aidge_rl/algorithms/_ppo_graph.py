@@ -14,6 +14,20 @@ def _tensor(value):
     return ai.Tensor(np.ascontiguousarray(value, dtype=np.float32))
 
 
+def _dense_weights(rng, shape, method, gain):
+    """Sample a dense matrix in Aidge's (out_features, in_features) layout."""
+    rows, cols = shape
+    if method == "orthogonal":
+        # QR gives orthonormal columns. Transpose wide matrices to initialize rows.
+        q, r = np.linalg.qr(rng.standard_normal((max(rows, cols), min(rows, cols))))
+        q *= np.where(np.diag(r) < 0, -1, 1)
+        return gain * (q.T if rows < cols else q)
+    if method == "xavier_uniform":
+        bound = gain * np.sqrt(6.0 / (rows + cols))
+        return rng.uniform(-bound, bound, size=shape)
+    return rng.normal(0.0, gain * np.sqrt(2.0 / (rows + cols)), size=shape)
+
+
 class PPOGraph:
     """Own training and inference graph views with synchronized parameters."""
 
@@ -30,7 +44,7 @@ class PPOGraph:
                 if nodes:
                     nodes[-1].link_to(layer)
                 nodes.append(layer)
-                dense.append((layer, in_size, out_size))
+                dense.append(layer)
                 if i < len(config.hidden_sizes):
                     activation = ai.Tanh(f"{name}_tanh{i}")
                     layer.link_to(activation)
@@ -71,11 +85,6 @@ class PPOGraph:
             "cpu", ai.dtype.float32,
             dims=[[1, obs_dim], [1, obs_dim], [1, act_dim], *([[1, 1]] * 4)],
         )
-        for layer, in_size, out_size in actor_dense + critic_dense:
-            bound = np.sqrt(6.0 / (in_size + out_size))
-            weights = rng.uniform(-bound, bound, size=(out_size, in_size))
-            for port, value in zip(layer.inputs()[1:], (weights, np.zeros(out_size))):
-                port.node.get_operator().get_output(0).copy_from(_tensor(value))
 
         # Separate scheduler-owned buffers keep rollout and minibatch dimensions independent.
         infer_actor, infer_actor_dense = network("actor", act_dim)
@@ -85,7 +94,7 @@ class PPOGraph:
         self._inference_graph.set_ordered_outputs([ai.Port(infer_actor[-1], 0), ai.Port(infer_critic[-1], 0)])
         self._inference_graph.compile("cpu", ai.dtype.float32, dims=[[1, obs_dim], [1, obs_dim]])
         self._inference_weights = []
-        for (src, _, _), (dst, _, _) in zip(
+        for src, dst in zip(
             actor_dense + critic_dense, infer_actor_dense + infer_critic_dense
         ):
             for a, b in zip(src.inputs()[1:], dst.inputs()[1:]):
@@ -99,9 +108,45 @@ class PPOGraph:
         self.training = ai.SequentialScheduler(training)
         self.parameters = tuple(ai.producers(training))
         self._max_grad_norm = config.max_grad_norm
+        self._config = config
+        self._actor_dense = actor_dense
+        self._critic_dense = critic_dense
+        self.reset_weights(rng)
+
+    def reset_weights(self, rng, method="orthogonal", *, hidden_gain=None,
+                      actor_gain=None, critic_gain=None, bias=0.0):
+        """Reinitialize model parameters and start fresh Adam state."""
+        if method not in ("orthogonal", "xavier_uniform", "xavier_normal"):
+            raise ValueError("Expected orthogonal, xavier_uniform, or xavier_normal initialization")
+        default_hidden = np.sqrt(2.0) if method == "orthogonal" else 1.0
+        default_actor = 0.01 if method == "orthogonal" else 1.0
+        hidden_gain = default_hidden if hidden_gain is None else hidden_gain
+        actor_gain = default_actor if actor_gain is None else actor_gain
+        critic_gain = 1.0 if critic_gain is None else critic_gain
+        if any(not np.isfinite(gain) or gain < 0 for gain in (hidden_gain, actor_gain, critic_gain)):
+            raise ValueError("Initialization gains must be finite and nonnegative")
+        if not np.isfinite(bias):
+            raise ValueError("Initial bias must be finite")
+
+        for layers, output_gain in ((self._actor_dense, actor_gain), (self._critic_dense, critic_gain)):
+            for i, layer in enumerate(layers):
+                weight, bias_tensor = (
+                    port.node.get_operator().get_output(0) for port in layer.inputs()[1:]
+                )
+                gain = output_gain if i == len(layers) - 1 else hidden_gain
+                weights = _dense_weights(rng, tuple(weight.dims), method, gain)
+                weight.copy_from(_tensor(weights))
+                bias_tensor.copy_from(_tensor(np.full(bias_tensor.dims, bias)))
+
+        config = self._config
+        self.log_std_array().fill(config.initial_log_std)
         self.optimizer = learning.Adam(epsilon=config.adam_epsilon)
         self.optimizer.set_learning_rate_scheduler(learning.constant_lr(config.learning_rate))
         self.optimizer.set_parameters(list(self.parameters))
+        self.optimizer.reset_grad()
+        self.metrics = None
+        self._inference_dirty = True
+        self._sync_inference()
 
     def _sync_inference(self):
         """Copy training weights to the inference buffers once after updates."""

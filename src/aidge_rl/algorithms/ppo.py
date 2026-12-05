@@ -89,6 +89,25 @@ class PPO:
         """Return the Aidge actor/critic view with mean and value output ports."""
         return self._model.inference_graph
 
+    def reset_weights(self, method="orthogonal", *, hidden_gain=None, actor_gain=None,
+                      critic_gain=None, bias=0.0, seed=None):
+        """Start fresh training with new weights, biases, and Adam state.
+
+        Orthogonal defaults match SB3 and CleanRL: gains are sqrt(2) for hidden
+        layers, 0.01 for the actor output, and 1.0 for the critic output.
+        Xavier uniform and Xavier normal use unit gains unless overridden.
+        An explicit seed controls initialization independently of rollout sampling.
+        This resets log_std to its configured initial value and clears rollout data.
+        """
+        rng = self._rng if seed is None else np.random.default_rng(seed)
+        self._model.reset_weights(
+            rng, method, hidden_gain=hidden_gain, actor_gain=actor_gain,
+            critic_gain=critic_gain, bias=bias,
+        )
+        self._rollout.clear()
+        self.reset()
+        self.last_metrics = None
+
     def reset(self, *, stream_id=None, seed=None):
         """Reset episode-local state and cut a pending rollout trace at the boundary."""
         self._require_single_stream(stream_id)

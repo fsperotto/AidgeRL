@@ -141,3 +141,60 @@ class TestNativeTraining(unittest.TestCase):
         self.assertEqual(agent.last_metrics["optimizer_steps"], 6)
         self.assertTrue(all(np.isfinite(v) for v in agent.last_metrics.values()))
         self.assertFalse(np.array_equal(before, agent.act(probe, deterministic=True)))
+
+    def test_weight_reset_matches_initialization_and_restarts_learning(self):
+        """Check default gains, custom initializers, and a fresh optimizer on reset."""
+        import gymnasium as gym
+        import numpy as np
+        from aidge_rl.algorithms.ppo import PPO, PPOConfig
+
+        env = gym.make("Pendulum-v1")
+        self.addCleanup(env.close)
+        cfg = PPOConfig(rollout_steps=4, minibatch_size=4, hidden_sizes=(8, 4), update_epochs=1)
+        spaces = dict(observation_space=env.observation_space, action_space=env.action_space)
+        agent = Agent(PPO, **spaces, config=cfg, seed=7)
+        graph = agent.inference_graph
+
+        def dense(name):
+            """Read live inference parameter buffers from a named dense layer."""
+            return [
+                np.asarray(port.node.get_operator().get_output(0))
+                for port in graph.get_node(name).inputs()[1:]
+            ]
+
+        for name, gain in (
+            ("actor_fc0", np.sqrt(2)), ("actor_fc1", np.sqrt(2)), ("actor_fc2", 0.01),
+            ("critic_fc0", np.sqrt(2)), ("critic_fc1", np.sqrt(2)), ("critic_fc2", 1.0),
+        ):
+            weights, bias = dense(name)
+            gram = weights.T @ weights if weights.shape[0] >= weights.shape[1] else weights @ weights.T
+            np.testing.assert_allclose(gram, gain**2 * np.eye(len(gram)), rtol=1e-6, atol=1e-6)
+            np.testing.assert_array_equal(bias, np.zeros_like(bias))
+
+        initial = [parameter.copy() for parameter in dense("actor_fc2")]
+        Trainer(agent, env).train(5, seed=9)
+        self.assertIsNotNone(agent.last_metrics)
+        agent.reset_weights("xavier_uniform", actor_gain=0.25, bias=0.2, seed=5)
+        weights, bias = dense("actor_fc2")
+        self.assertLessEqual(np.abs(weights).max(), 0.25 * np.sqrt(6 / sum(weights.shape)))
+        np.testing.assert_allclose(bias, 0.2)
+        agent.reset_weights("xavier_normal", actor_gain=0.0, seed=5)
+        np.testing.assert_array_equal(dense("actor_fc2")[0], 0)
+
+        agent.reset_weights(seed=7)
+        self.assertIsNone(agent.last_metrics)
+        self.assertFalse(agent.implementation._rollout)
+        np.testing.assert_array_equal(agent.implementation._model.log_std_array(), [0])
+        for actual, expected in zip(dense("actor_fc2"), initial):
+            np.testing.assert_array_equal(actual, expected)
+
+        fresh = Agent(PPO, **spaces, config=cfg, seed=7)
+        for policy in (agent, fresh):
+            Trainer(policy, env).train(4, seed=17)
+        for actual, expected in zip(
+            agent.implementation._model.parameters, fresh.implementation._model.parameters
+        ):
+            np.testing.assert_array_equal(
+                np.asarray(actual.get_operator().get_output(0)),
+                np.asarray(expected.get_operator().get_output(0)),
+            )
