@@ -57,7 +57,7 @@ class _Sample:
     log_prob: float
     value: float
     reward: float
-    next_value: float
+    next_value: float | None
     terminated: bool
     truncated: bool
 
@@ -81,7 +81,7 @@ class PPO:
         self._model = PPOGraph(observation_space.shape[0], action_space.shape[0], self.config, self._rng)
         self._rollout = []
         self._pending = None
-        self._new_episode = True
+        self._bootstrap_obs = None
         self.last_metrics = None
 
     @property
@@ -105,14 +105,17 @@ class PPO:
             critic_gain=critic_gain, bias=bias,
         )
         self._rollout.clear()
+        self._bootstrap_obs = None
         self.reset()
         self.last_metrics = None
 
     def reset(self, *, stream_id=None, seed=None):
         """Reset episode-local state and cut a pending rollout trace at the boundary."""
         self._require_single_stream(stream_id)
+        # A Trainer call can reset the env halfway through a rollout. Bootstrap
+        # the old episode from its successor before accepting a reset observation.
+        self._resolve_bootstrap(truncated=True)
         self._pending = None
-        self._new_episode = True
         if seed is not None:
             self._rng = np.random.default_rng(seed)
 
@@ -144,30 +147,46 @@ class PPO:
         return np.clip(action, self.action_space.low, self.action_space.high).astype(self.action_space.dtype)
 
     def observe(self, transition, *, stream_id=None):
-        """Store behavior-policy statistics and the value of the actual next observation."""
+        """Store behavior-policy statistics and defer ordinary successor values."""
         self._require_single_stream(stream_id)
         if self._pending is None:
             raise RuntimeError("Observe requires a preceding stochastic act()")
         obs, action, logp, value = self._pending
-        next_value = 0.0
+        next_obs, next_value = None, 0.0
         if not transition.terminated:
-            _, next_value = self._model.predict(self._observation(transition.next_obs))
-        if self._new_episode and self._rollout:
-            # Trainer can restart the environment between calls while a rollout is partial.
-            previous = self._rollout[-1]
-            if not (previous.terminated or previous.truncated):
-                self._rollout[-1] = replace(previous, truncated=True)
+            successor = self._observation(transition.next_obs)
+            if transition.truncated:
+                next_value = self._model.predict_value(successor)
+            else:
+                # Keep one snapshot until the next sample or update. Some
+                # environments overwrite their observation buffer on step/reset.
+                next_obs, next_value = successor.copy(), None
+        self._resolve_bootstrap(obs, value)
         self._rollout.append(_Sample(
             obs, action, logp, value, transition.reward, next_value,
             transition.terminated, transition.truncated,
         ))
+        self._bootstrap_obs = next_obs
         self._pending = None
-        self._new_episode = bool(transition.terminated or transition.truncated)
+
+    def _resolve_bootstrap(self, obs=None, value=None, *, truncated=False):
+        """Resolve the last sample's outstanding bootstrap under the rollout policy."""
+        if self._bootstrap_obs is None:
+            return
+        # The next action already evaluated the critic under the same weights.
+        # Check continuity because callers can also feed transitions directly.
+        if obs is None or not np.array_equal(obs, self._bootstrap_obs):
+            value = self._model.predict_value(self._bootstrap_obs)
+        self._rollout[-1] = replace(self._rollout[-1], next_value=value, truncated=truncated)
+        self._bootstrap_obs = None
 
     def learn(self):
         """Update from one complete rollout and return diagnostics when available."""
         if len(self._rollout) < self.config.rollout_steps:
             return None
+        # At a rollout cut the next action will use updated weights, so compute
+        # the final bootstrap now, under the same policy as the sampled rollout.
+        self._resolve_bootstrap()
         steps = self._rollout
         obs = np.stack([s.obs for s in steps])
         actions = np.stack([s.action for s in steps])

@@ -93,9 +93,20 @@ class PPOGraph:
         self._inference_graph.set_ordered_inputs([ai.Port(infer_actor[0], 0), ai.Port(infer_critic[0], 0)])
         self._inference_graph.set_ordered_outputs([ai.Port(infer_actor[-1], 0), ai.Port(infer_critic[-1], 0)])
         self._inference_graph.compile("cpu", ai.dtype.float32, dims=[[1, obs_dim], [1, obs_dim]])
+
+        # Bootstrap values need only the critic. Give its scheduler separate
+        # nodes so connecting an input here cannot change the rollout graph.
+        bootstrap, bootstrap_dense = network("bootstrap_critic", 1)
+        bootstrap_graph = ai.GraphView().push(*bootstrap)
+        bootstrap_graph.set_ordered_inputs([ai.Port(bootstrap[0], 0)])
+        bootstrap_graph.set_ordered_outputs([ai.Port(bootstrap[-1], 0)])
+        bootstrap_graph.compile("cpu", ai.dtype.float32, dims=[[1, obs_dim]])
+        self._critic_inference = ai.SequentialScheduler(bootstrap_graph)
+
         self._inference_weights = []
         for src, dst in zip(
-            actor_dense + critic_dense, infer_actor_dense + infer_critic_dense
+            actor_dense + critic_dense + critic_dense,
+            infer_actor_dense + infer_critic_dense + bootstrap_dense,
         ):
             for a, b in zip(src.inputs()[1:], dst.inputs()[1:]):
                 self._inference_weights.append((
@@ -165,8 +176,17 @@ class PPOGraph:
         """Evaluate native actor and critic nodes and snapshot their outputs."""
         self._sync_inference()
         obs = _tensor(observation[None, :])
-        mean, value = self.inference.forward(data=[obs, obs])
+        # The rollout graph is compiled for batch one, independent of the
+        # minibatch graph, so its dimensions are already propagated.
+        mean, value = self.inference.forward(False, data=[obs, obs])
         return np.array(mean)[0], float(np.asarray(value).item())
+
+    def predict_value(self, observation):
+        """Evaluate only the value head for an outstanding bootstrap."""
+        self._sync_inference()
+        obs = _tensor(observation[None, :])
+        (value,) = self._critic_inference.forward(False, data=[obs])
+        return float(np.asarray(value).item())
 
     def log_std_array(self):
         """Read the trainable action log standard deviation."""

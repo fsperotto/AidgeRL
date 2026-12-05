@@ -120,6 +120,58 @@ class TestFixedMinibatch(unittest.TestCase):
 class TestNativeTraining(unittest.TestCase):
     """Exercise the Agent, Runner and Trainer on Gymnasium Pendulum."""
 
+    def test_bootstrap_reuses_values_and_respects_boundaries(self):
+        """Exercise bootstrap reuse, time limits, terminations and partial resets."""
+        from unittest.mock import patch
+
+        import numpy as np
+        from gymnasium.spaces import Box
+        from aidge_rl import Transition
+        from aidge_rl.algorithms._ppo_math import generalized_advantage
+        from aidge_rl.algorithms.ppo import PPO, PPOConfig
+
+        config = PPOConfig(rollout_steps=4, minibatch_size=4, hidden_sizes=(8,), update_epochs=1)
+        policy = PPO(observation_space=Box(-10, 10, (2,)), action_space=Box(-1, 1, (1,)),
+                     config=config, seed=7)
+        model = policy._model
+        observations = np.arange(12, dtype=np.float32).reshape(6, 2) / 10
+        critic = [model.predict(obs)[1] for obs in observations]
+
+        def step(obs, successor, *, terminated=False, truncated=False):
+            """Record one transition without implicitly resetting the policy."""
+            action = policy.act(obs)
+            policy.observe(Transition(obs, action, 1.0, successor, terminated, truncated))
+
+        with patch.object(model, "predict_value", wraps=model.predict_value) as bootstrap:
+            step(observations[0], observations[1])
+            step(observations[1], observations[2], truncated=True)
+            self.assertEqual(bootstrap.call_count, 1)
+            self.assertEqual(policy._rollout[0].next_value, critic[1])
+            self.assertEqual(policy._rollout[1].next_value, critic[2])
+
+            policy.reset()
+            successor = observations[4].copy()
+            step(observations[3], successor)
+            successor.fill(0)  # An environment can reuse its observation buffer.
+            policy.reset()
+            self.assertEqual(bootstrap.call_count, 2)
+            self.assertTrue(policy._rollout[2].truncated)
+            self.assertEqual(policy._rollout[2].next_value, critic[4])
+
+            step(observations[5], None, terminated=True, truncated=True)
+            self.assertEqual(policy._rollout[3].next_value, 0)
+            policy.learn()
+            self.assertEqual(bootstrap.call_count, 2)
+
+            for obs, next_obs in zip(observations[:4], observations[1:]):
+                step(obs, next_obs)
+            expected = model.predict(observations[4])[1]
+            with patch("aidge_rl.algorithms.ppo.generalized_advantage",
+                       wraps=generalized_advantage) as gae:
+                policy.learn()
+            self.assertEqual(bootstrap.call_count, 3)
+            self.assertEqual(gae.call_args.args[2][-1], expected)
+
     def test_seeded_training_and_partial_rollout(self):
         """Preserve partial rollouts across training calls and handle uneven minibatches."""
         import gymnasium as gym
