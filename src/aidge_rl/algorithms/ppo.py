@@ -24,7 +24,9 @@ class PPOConfig:
     value_clip: float | None = None
     target_kl: float | None = None
     normalize_advantage: bool = True
-    initial_log_std: float = -0.5
+    initial_log_std: float = 0.0
+    adam_epsilon: float = 1e-5
+    max_grad_norm: float | None = 0.5
 
     def __post_init__(self):
         """Check hyperparameters before allocating any model storage."""
@@ -35,9 +37,11 @@ class PPOConfig:
             raise ValueError("PPO rollout, minibatch, epoch and layer sizes must be positive integers")
         if not (0 <= self.gamma <= 1 and 0 <= self.gae_lambda <= 1 and 0 < self.clip < 1):
             raise ValueError("Expected gamma and gae_lambda within [0, 1] and clip within (0, 1)")
-        positive = (self.learning_rate, *(v for v in (self.value_clip, self.target_kl) if v is not None))
+        optional_positive = (self.value_clip, self.target_kl, self.max_grad_norm)
+        positive = (self.learning_rate, self.adam_epsilon,
+                    *(v for v in optional_positive if v is not None))
         if any(not np.isfinite(v) or v <= 0 for v in positive):
-            raise ValueError("Learning rate, value_clip and target_kl must be finite and positive")
+            raise ValueError("Learning rate, adam_epsilon, value_clip, target_kl and max_grad_norm must be finite and positive")
         if any(not np.isfinite(v) or v < 0 for v in (self.value_coef, self.entropy_coef)):
             raise ValueError("Loss coefficients must be finite and nonnegative")
         if not np.isfinite(self.initial_log_std):

@@ -98,7 +98,8 @@ class PPOGraph:
         self._training_batch = None
         self.training = ai.SequentialScheduler(training)
         self.parameters = tuple(ai.producers(training))
-        self.optimizer = learning.Adam()
+        self._max_grad_norm = config.max_grad_norm
+        self.optimizer = learning.Adam(epsilon=config.adam_epsilon)
         self.optimizer.set_learning_rate_scheduler(learning.constant_lr(config.learning_rate))
         self.optimizer.set_parameters(list(self.parameters))
 
@@ -150,6 +151,21 @@ class PPOGraph:
         self.training.backward()
 
     def update(self):
-        """Apply the optimizer update to the shared Producers."""
+        """Clip the joint gradient norm, then apply Adam to the Producers."""
+        limit = self._max_grad_norm
+        if limit is not None:
+            gradients = []
+            for node in self.parameters:
+                value = node.get_operator().get_output(0)
+                if value.has_grad():
+                    gradients.append(np.asarray(value.grad))
+            norm = np.sqrt(sum(np.einsum("i,i->", grad.ravel(), grad.ravel(), dtype=np.float64)
+                               for grad in gradients))
+            if not np.isfinite(norm):
+                raise FloatingPointError("PPO parameter gradient norm is non-finite")
+            scale = min(1.0, limit / (norm + 1e-6))
+            if scale < 1.0:
+                for grad in gradients:
+                    np.multiply(grad, scale, out=grad)
         self.optimizer.update()
         self._inference_dirty = True

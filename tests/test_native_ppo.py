@@ -42,9 +42,14 @@ class TestFixedMinibatch(unittest.TestCase):
         from aidge_rl.algorithms._ppo_math import gaussian_log_prob
         from aidge_rl.algorithms.ppo import PPOConfig
 
-        for value_clip in (None, 0.2):
-            with self.subTest(value_clip=value_clip):
-                config = PPOConfig(hidden_sizes=(), entropy_coef=0.03, value_clip=value_clip)
+        for value_clip, norm_limit, epsilon in (
+            (None, 0.5, 1e-5), (0.2, 0.25, 1e-4), (None, None, 1e-8),
+        ):
+            with self.subTest(value_clip=value_clip, norm_limit=norm_limit):
+                config = PPOConfig(
+                    hidden_sizes=(), entropy_coef=0.03, value_clip=value_clip,
+                    max_grad_norm=norm_limit, adam_epsilon=epsilon,
+                )
                 model = PPOGraph(2, 2, config, np.random.default_rng(42))
 
                 def params(name):
@@ -58,7 +63,10 @@ class TestFixedMinibatch(unittest.TestCase):
                 tw, tb, vw, vb, log_std = [
                     torch.tensor(np.array(p), requires_grad=True) for p in aidge_params
                 ]
-                adam = torch.optim.Adam([tw, tb, vw, vb, log_std], lr=config.learning_rate)
+                adam = torch.optim.Adam(
+                    [tw, tb, vw, vb, log_std], lr=config.learning_rate, eps=config.adam_epsilon
+                )
+                np.testing.assert_array_equal(log_std.detach().numpy(), [0., 0.])
                 obs = torch.tensor([[1., 2.], [-1., 1.], [0.5, -1.], [1., 0.2]])
                 actions = torch.tensor([[0.2, -0.1], [0.8, 0.4], [-0.2, 0.3], [0.4, -0.5]])
                 adv = torch.tensor([[0.5], [-0.4], [0.7], [-0.1]])
@@ -92,7 +100,14 @@ class TestFixedMinibatch(unittest.TestCase):
                 model.backward(loss)
                 for actual, ref in zip(aidge_params, (tw, tb, vw, vb, log_std)):
                     np.testing.assert_allclose(np.asarray(actual.grad), ref.grad.numpy(), rtol=2e-5, atol=1e-6)
+                if config.max_grad_norm is not None:
+                    norm = torch.nn.utils.clip_grad_norm_(
+                        [tw, tb, vw, vb, log_std], config.max_grad_norm
+                    )
+                    self.assertGreater(norm.item(), config.max_grad_norm)
                 model.update()
+                for actual, ref in zip(aidge_params, (tw, tb, vw, vb, log_std)):
+                    np.testing.assert_allclose(np.asarray(actual.grad), ref.grad.numpy(), rtol=2e-5, atol=1e-6)
                 adam.step()
                 for actual, ref in zip(aidge_params, (tw, tb, vw, vb, log_std)):
                     np.testing.assert_allclose(np.asarray(actual), ref.detach().numpy(), rtol=2e-5, atol=1e-6)

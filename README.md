@@ -203,7 +203,10 @@ then clips the action it sends to the environment. It uses a trainable
 stops across episode resets. Set `gae_lambda=1` for bootstrapped discounted
 returns. Minibatches are shuffled each epoch. Advantage normalization,
 KL early stopping, entropy regularization, and optional value clipping are
-configured through `PPOConfig`.
+configured through `PPOConfig`. Native PPO defaults to `initial_log_std=0.0`,
+`adam_epsilon=1e-5`, and `max_grad_norm=0.5`. The norm is computed jointly
+over actor, critic, and `log_std` gradients before Adam. Set
+`max_grad_norm=None` to disable clipping.
 
 The Python bridge attaches the scalar PPO loss and its local derivatives.
 Aidge's scheduler propagates gradients through the native actor and critic
